@@ -17,7 +17,8 @@ from rest_framework.views import APIView
 from django.utils.text import slugify
 
 from .catalog import (
-    default_model, describe, ensure_seeded, provider_available, resolve_settings, usable_models,
+    candidate_models, default_model, describe, ensure_seeded, provider_available,
+    resolve_settings, usable_models,
 )
 from .models import (
     CREATIVITY, LENGTHS, TONES, BotSettings, ChatModel, Conversation, Message, UserPreferences,
@@ -88,15 +89,24 @@ class ConversationViewSet(viewsets.ModelViewSet):
         system = build_system_prompt(cfg, sentiment, request.user, prefs)
 
         started = time.monotonic()
-        try:
-            reply = generate_reply(
-                cfg, system, history,
-                model=resolved.model_id, temperature=resolved.temperature, provider=resolved.provider,
-            )
-            fallback = False
-        except LLMError:
-            log.exception("AI provider failed")
-            reply, fallback = cfg.fallback_message, True
+        # Try the model the user chose; if it is slow or overloaded, move on to a backup model.
+        candidates = candidate_models(resolved)
+        attempts = 2 if len(candidates) == 1 else 1  # with backups available, do not wait on a stuck model
+        reply, fallback = None, True
+        for cand in candidates:
+            try:
+                reply = generate_reply(
+                    cfg, system, history,
+                    model=cand.model_id, temperature=resolved.temperature, provider=cand.provider,
+                    attempts=attempts,
+                )
+                fallback = False
+                break
+            except LLMError as exc:
+                log.warning("AI model %s failed: %s", cand.label, exc)
+        if fallback:
+            log.error("All AI models failed for this message")
+            reply = cfg.fallback_message
         latency = int((time.monotonic() - started) * 1000)
 
         bot_msg = Message.objects.create(

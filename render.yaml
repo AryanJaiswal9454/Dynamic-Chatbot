@@ -2,12 +2,12 @@
 services:
   # ---------- Django API (Docker) ----------
   - type: web
-    name: chatbot-api
+    name: chatbot-api-us
     runtime: docker
     rootDir: backend
     dockerfilePath: ./Dockerfile
     plan: free
-    region: singapore
+    region: oregon
     healthCheckPath: /api/health/
     envVars:
       - key: DJANGO_DEBUG

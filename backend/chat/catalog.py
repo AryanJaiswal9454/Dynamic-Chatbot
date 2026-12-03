@@ -24,6 +24,7 @@ DEFAULT_MODELS = [
 ]
 
 Resolved = namedtuple("Resolved", "provider model_id temperature model")
+Candidate = namedtuple("Candidate", "provider model_id label")
 
 
 def ensure_seeded():
@@ -68,6 +69,19 @@ def resolve_settings(cfg, prefs):
     if prefs and prefs.creativity in CREATIVITY_TEMPS:
         temperature = CREATIVITY_TEMPS[prefs.creativity]
     return Resolved(provider, model_id, temperature, chosen)
+
+
+def candidate_models(resolved, limit=3):
+    """The model the user chose first, then other usable models to try if it is slow or overloaded."""
+    first_label = resolved.model.label if resolved.model else resolved.model_id
+    out = [Candidate(resolved.provider, resolved.model_id, first_label)]
+    for m in usable_models():
+        if (m.provider, m.model_id) == (resolved.provider, resolved.model_id):
+            continue
+        out.append(Candidate(m.provider, m.model_id, m.label))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def describe(m, provider_labels=None):

@@ -9,7 +9,9 @@ from .sentiment import TONE_HINTS
 
 log = logging.getLogger(__name__)
 
-TIMEOUT = 40
+# (connect, read) seconds. A model that has not answered within the read limit is treated as stuck.
+# Keep (read x number of backup models) comfortably under the web server's 90 second limit.
+TIMEOUT = (10, int(os.environ.get("LLM_READ_TIMEOUT", "25")))
 RETRY_STATUS = (429, 500, 502, 503, 504)
 
 
@@ -61,12 +63,14 @@ def build_system_prompt(cfg, sentiment: str, user, prefs=None) -> str:
     return "\n\n".join(parts)
 
 
-def _post(url, headers, payload):
+def _post(url, headers, payload, attempts=2):
+    """POST with a timeout. attempts=1 gives up at once so the caller can try a backup model."""
     last_error = None
-    for attempt in range(2):
+    for attempt in range(attempts):
+        is_last = attempt == attempts - 1
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=TIMEOUT)
-            if resp.status_code in RETRY_STATUS and attempt == 0:
+            if resp.status_code in RETRY_STATUS and not is_last:
                 time.sleep(1.2)
                 continue
             if resp.status_code >= 400:
@@ -75,13 +79,13 @@ def _post(url, headers, payload):
             return resp.json()
         except requests.RequestException as exc:
             last_error = exc
-            log.warning("LLM request failed (attempt %s): %s", attempt + 1, exc)
-            if attempt == 0:
+            log.warning("LLM request failed (attempt %s of %s): %s", attempt + 1, attempts, exc)
+            if not is_last:
                 time.sleep(1.2)
     raise LLMError(str(last_error))
 
 
-def _gemini(cfg, system, history, model, temperature):
+def _gemini(cfg, system, history, model, temperature, attempts=2):
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise LLMError("GEMINI_API_KEY is not set")
@@ -97,7 +101,7 @@ def _gemini(cfg, system, history, model, temperature):
             "maxOutputTokens": cfg.max_output_tokens,
         },
     }
-    data = _post(url, {"x-goog-api-key": key, "Content-Type": "application/json"}, payload)
+    data = _post(url, {"x-goog-api-key": key, "Content-Type": "application/json"}, payload, attempts)
     candidates = data.get("candidates") or []
     if not candidates:
         raise LLMError(f"No candidates returned: {data.get('promptFeedback')}")
@@ -108,7 +112,7 @@ def _gemini(cfg, system, history, model, temperature):
     return text
 
 
-def _openai(cfg, system, history, model, temperature):
+def _openai(cfg, system, history, model, temperature, attempts=2):
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         raise LLMError("OPENAI_API_KEY is not set")
@@ -120,13 +124,13 @@ def _openai(cfg, system, history, model, temperature):
     url = f"{base}/chat/completions"
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     try:
-        data = _post(url, headers, payload)
+        data = _post(url, headers, payload, attempts)
     except LLMError as exc:
         # Some newer OpenAI models only accept the default temperature.
         if "temperature" not in str(exc).lower():
             raise
         payload.pop("temperature", None)
-        data = _post(url, headers, payload)
+        data = _post(url, headers, payload, attempts)
     try:
         text = data["choices"][0]["message"]["content"].strip()
     except (KeyError, IndexError, AttributeError) as exc:
@@ -139,7 +143,7 @@ def _openai(cfg, system, history, model, temperature):
 PROVIDERS = {"gemini": _gemini, "openai": _openai}
 
 
-def generate_reply(cfg, system, history, model=None, temperature=None, provider=None) -> str:
+def generate_reply(cfg, system, history, model=None, temperature=None, provider=None, attempts=2) -> str:
     provider = provider or cfg.provider
     fn = PROVIDERS.get(provider)
     if not fn:
@@ -150,4 +154,5 @@ def generate_reply(cfg, system, history, model=None, temperature=None, provider=
         history,
         model or cfg.model_name,
         cfg.temperature if temperature is None else temperature,
+        attempts,
     )
