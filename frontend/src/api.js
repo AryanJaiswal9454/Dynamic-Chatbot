@@ -1,4 +1,5 @@
-const BASE = import.meta.env.VITE_API_URL || '/api';
+const RAW = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const BASE = RAW.endsWith('/api') ? RAW : `${RAW}/api`;
 
 let access = localStorage.getItem('access');
 let refresh = localStorage.getItem('refresh');
